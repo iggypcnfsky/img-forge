@@ -262,6 +262,28 @@ function buildPayload(flags, fields) {
   return { payload, notes }
 }
 
+/**
+ * Rejects a size the endpoint cannot produce, before any money is spent. fal answers 422 only after
+ * the job is queued, so a banner-shaped frame (8:1) fails late and wastes a round-trip; models.json
+ * declares the accepted ratio per endpoint as "aspectRange": [min, max].
+ */
+function checkAspect(width, height, model) {
+  const range = model?.aspectRange
+  if (!range || !width || !height) return
+  const ratio = width / height
+  if (ratio >= range[0] - 1e-6 && ratio <= range[1] + 1e-6) return
+  // ceil, nie round: 2698/3 = 899.33, a 2698×899 wciąż jest > 3:1 — sugestia musi sama przechodzić test
+  const fit =
+    ratio > range[1]
+      ? `${width}x${Math.max(16, Math.ceil(width / range[1]))}`
+      : `${Math.max(16, Math.ceil(height * range[0]))}x${height}`
+  const label = (value) => (value >= 1 ? `${Math.round(value)}:1` : `1:${Math.round(1 / value)}`)
+  die(
+    `size ${width}×${height} is ${ratio.toFixed(2)}:1 — ${model.label || 'this model'} accepts ` +
+      `${label(range[0])} to ${label(range[1])}. Use --size ${fit}, or crop the reference.`,
+  )
+}
+
 /** Maps a preset/size onto whatever size parameter the model actually uses. */
 function applySize(payload, flags, fields, model) {
   if (!flags.preset && !flags.size) return null
@@ -279,6 +301,7 @@ function applySize(payload, flags, fields, model) {
     const m = /^(\d+)x(\d+)$/.exec(String(flags.size))
     if (!m) die(`bad --size "${flags.size}" — use WIDTHxHEIGHT, e.g. 1536x864`)
     const [width, height] = [Number(m[1]), Number(m[2])]
+    checkAspect(width, height, model)
     if (mode === 'dims') payload[param] = { width, height }
     else if (mode === 'size') payload[param] = `${width}x${height}`
     else if (mode === 'enum') payload[param] = width >= height ? 'landscape_16_9' : 'portrait_16_9'
@@ -288,6 +311,7 @@ function applySize(payload, flags, fields, model) {
 
   const { aspect, width, height } = parsePreset(flags.preset)
   if (mode === 'dims') {
+    checkAspect(width, height, model)
     payload[param] = { width, height }
     return { width, height, param, mode }
   }

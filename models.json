@@ -22,7 +22,11 @@
         },
         "referenceTokensPerImage": 1568,
         "assumes": "base tokens are for a 1024x1024 output; scaled linearly by pixel area. Rounded up to $0.0001 by fal."
-      }
+      },
+      "aspectRange": [
+        0.3333,
+        3
+      ]
     },
     "openai/gpt-image-2.6/flare/text-to-image": {
       "label": "GPT Image 2.6 Flare",
@@ -45,7 +49,11 @@
         },
         "referenceTokensPerImage": 1568,
         "assumes": "base tokens are for a 1024x1024 output; scaled linearly by pixel area. Rounded up to $0.0001 by fal."
-      }
+      },
+      "aspectRange": [
+        0.3333,
+        3
+      ]
     },
     "fal-ai/nano-banana": {
       "label": "Nano Banana (Gemini image)",
@@ -114,7 +122,11 @@
         },
         "referenceTokensPerImage": 1568,
         "assumes": "base tokens are for a 1024x1024 output; scaled linearly by pixel area. Rounded up to $0.0001 by fal."
-      }
+      },
+      "aspectRange": [
+        0.3333,
+        3
+      ]
     },
     "openai/gpt-image-2.6/flare/edit": {
       "label": "GPT Image 2.6 Flare (edit)",
@@ -137,7 +149,11 @@
         },
         "referenceTokensPerImage": 1568,
         "assumes": "base tokens are for a 1024x1024 output; scaled linearly by pixel area. Rounded up to $0.0001 by fal."
-      }
+      },
+      "aspectRange": [
+        0.3333,
+        3
+      ]
     }
   },
   "editDefault": "openai/gpt-image-2.6/sunburst/edit"

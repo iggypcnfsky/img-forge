@@ -145,6 +145,14 @@ ln -s "$PWD/.agents/skills/img-forge" ~/.opencode/skills/img-forge
 }
 ```
 
+Optional keys:
+
+| key | meaning |
+|---|---|
+| `sizeMode` | how the endpoint takes a size: `dims` (`{width,height}`), `size` (`"WxH"`), `aspect` (`"16:9"`), `enum` |
+| `sizeParam` | the field carrying it, when it is not `image_size` |
+| `aspectRange` | `[min, max]` ratios the model accepts, e.g. `[0.3333, 3]` — a request outside it is rejected **before** anything is uploaded or billed |
+
 Nothing else is needed — presets, validation and help text come from the schema. Verify the id with
 `./img models inspect <id>`; a 404 means the endpoint does not exist.
 
