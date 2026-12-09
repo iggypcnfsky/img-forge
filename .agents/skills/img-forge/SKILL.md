@@ -60,6 +60,14 @@ annotations: `--mask`, `--markup`. To edit what the user selected in Figma, expo
 `./bin/figma export <nodeId> out/sel.png PNG 2` — and pass that file; always prefer the user's actual
 selection over a guess.
 
+## Nano Banana 3 knobs
+
+- `--background auto|transparent|opaque` — `transparent` really returns RGBA, verified.
+- `--set aspect_ratio=…` — ratio only (`auto`, 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9);
+  there is no custom pixel size on this model.
+- `--resolution 1k|2k|4k|8k` — cost jumps with the tier (1K ≈ $0.04, 8K ≈ $0.40).
+- `--thinking low|medium|high` — more reasoning, more output tokens.
+
 ## The rest of the Nano Banana 3 family
 
 | need | command |

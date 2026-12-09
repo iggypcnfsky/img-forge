@@ -98,6 +98,20 @@ are not interchangeable:
 ./img svg --prompt "isometric desk, foreground and background as separate layers" --yes
 ```
 
+The generation knobs this model actually has (the schema is still the source of truth):
+
+| knob | values | note |
+|---|---|---|
+| `--background` | `auto` · `transparent` · `opaque` | `transparent` returns a real RGBA PNG |
+| `--set aspect_ratio=…` | `auto`, `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, `21:9` | ratio only — there is no custom pixel size |
+| `--resolution` | `1k` · `2k` · `4k` · `8k` | passed as the model's `1K…8K` enum |
+| `--thinking` | `low` · `medium` · `high` | reasoning budget; costs extra output tokens |
+
+```bash
+./img gen --prompt "flat sticker of a yellow star, thick outline" \
+          --background transparent --set aspect_ratio=1:1 --set resolution=1K
+```
+
 `segment` names its outputs `…-2.png`, `…-3.png` when more than one object comes back. `svg` writes
 `<name>.svg` plus `<name>-preview.png` and, because fal bills it per produced layer, its cost is
 unknown up front — pass `--yes` (and a `--max-usd` is not enforced when nothing can be estimated).

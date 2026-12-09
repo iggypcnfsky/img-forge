@@ -175,7 +175,25 @@
         },
         "referenceTokensPerImage": 1120,
         "assumes": "fal token rates as of 2026-12-09 ($35.294/M image output, $1.764/M input). Roughly $0.0395 per 1K image, $0.059 per 2K, $0.133 per 4K, $0.400 per 8K. Thinking text bills separately."
-      }
+      },
+      "aspects": [
+        "auto",
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ]
     },
     "google/nano-banana-3/edit": {
       "label": "Nano Banana 3 Edit",
@@ -197,7 +215,25 @@
         },
         "referenceTokensPerImage": 1120,
         "assumes": "fal token rates as of 2026-12-09 ($35.294/M image output, $1.764/M input). Roughly $0.0395 per 1K image, $0.059 per 2K, $0.133 per 4K, $0.400 per 8K. Each reference costs about $0.002."
-      }
+      },
+      "aspects": [
+        "auto",
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high"
+      ]
     },
     "google/nano-banana-3/upsample": {
       "label": "Nano Banana 3 Upsample",
