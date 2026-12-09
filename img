@@ -586,6 +586,7 @@ const HELP = `img-forge — image generation through fal.ai
   img segment  --ref <file> --prompt "…" | --objects car,tree
                                                       image → transparent PNG cutouts
   img svg      --prompt "..." [--ref <file>]          prompt ( + refs) → layered SVG
+  img trace    --ref <file> --space <user/name>       image → SVG (baidu/Unlimited-SVG on HF)
   img models [inspect <id>]
   img spend [--days 7]
   img auth
@@ -604,7 +605,10 @@ options (gen and edit)
   --format <fmt>        output format (png, webp, ...)
   --n <int>             number of images
   --seed <int>
-  --ref <file>          edit: reference image (repeatable)
+  --ref <file>          edit/segment/upsample/trace: reference image (repeatable)
+  --space <id>          trace: Hugging Face Space, e.g. you/unlimited-svg (or IMG_TRACE_SPACE)
+  --max-tokens <n>      trace: generation budget, 5000 fits a 60 s free GPU window
+  --temperature <f>     trace: 0–0.3 for CAD/UI, 0.5–0.8 for photos
   --ref-url <https://…> edit: reference by URL (repeatable)
   --mask <file>         edit: mask image
   --markup <file>       edit: markup/annotation image; segment: area to point at
@@ -1131,6 +1135,182 @@ function priceHint(entry) {
   return 'cost unknown'
 }
 
+
+// ------------------------------------------------------- trace (Hugging Face Space)
+
+/** Resolves the `*.hf.space` host of a Space through the public Hub API. */
+async function spaceHost(spaceId) {
+  const res = await fetch(`https://huggingface.co/api/spaces/${spaceId}`)
+  if (!res.ok) die(`unknown Space "${spaceId}" (HTTP ${res.status})`)
+  const data = await res.json()
+  const host = data.host || (data.subdomain ? `${data.subdomain}.hf.space` : null)
+  if (!host) die(`Space "${spaceId}" has no host yet — is it still building?`)
+  return /^https?:\/\//.test(host) ? host : `https://${host}`
+}
+
+/** The Hub token, so a private Space or a logged-in quota is used. Never required for a public one. */
+function hubToken() {
+  if (process.env.HF_TOKEN) return process.env.HF_TOKEN.trim()
+  const file = join(homedir(), '.cache', 'huggingface', 'token')
+  if (existsSync(file)) {
+    try {
+      return readFileSync(file, 'utf8').trim()
+    } catch {
+      /* ignore */
+    }
+  }
+  return null
+}
+
+async function spaceUpload(host, file, token) {
+  const form = new FormData()
+  form.append('files', new Blob([readFileSync(file)]), basename(file))
+  const res = await fetch(`${host}/gradio_api/upload`, {
+    method: 'POST',
+    body: form,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+  const text = await res.text()
+  if (!res.ok) die(`Space upload failed (HTTP ${res.status}): ${text.slice(0, 300)}`)
+  const paths = JSON.parse(text)
+  const path = Array.isArray(paths) ? paths[0] : paths
+  if (!path) die(`Space upload returned no path: ${text.slice(0, 200)}`)
+  return path
+}
+
+/** gradio's generator endpoint streams JSON events; the SVG is the concatenated "add" fields. */
+async function spaceGenerate(host, uploadedPath, { temperature, maxTokens, partial }, token) {
+  const headers = { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }
+  const started = await fetch(`${host}/gradio_api/call/generate`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      data: [{ path: uploadedPath, meta: { _type: 'gradio.FileData' } }, temperature, maxTokens, partial, null],
+    }),
+  })
+  const startText = await started.text()
+  if (!started.ok) die(`Space rejected the call (HTTP ${started.status}): ${startText.slice(0, 300)}`)
+  const eventId = JSON.parse(startText).event_id
+  if (!eventId) die(`Space returned no event id: ${startText.slice(0, 200)}`)
+
+  const stream = await fetch(`${host}/gradio_api/call/generate/${eventId}`, { headers })
+  const body = await stream.text()
+  const parts = []
+  // gradio frames each delta as `data: ["{...json string...}"]` — arrays of JSON-encoded strings,
+  // sometimes nested. Unwrap until an object shows up.
+  const consume = (value) => {
+    if (Array.isArray(value)) {
+      for (const item of value) consume(item)
+      return
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+        try {
+          consume(JSON.parse(trimmed))
+          return
+        } catch {
+          /* plain text delta */
+        }
+      }
+      if (trimmed) parts.push(value)
+      return
+    }
+    if (!value || typeof value !== 'object') return
+    if (value.error) die(`Space generation failed: ${value.error}`)
+    if (value.add) parts.push(String(value.add))
+  }
+  for (const line of body.split('\n')) {
+    const match = /^data:\s*(.*)$/.exec(line.trim())
+    if (!match) continue
+    try {
+      consume(JSON.parse(match[1]))
+    } catch {
+      /* not a data frame we understand */
+    }
+  }
+  return parts.join('')
+}
+
+async function cmdTrace(flags) {
+  const refs = [...(flags.ref || []), ...(flags.refUrl || [])]
+  const image = flags.image || refs[0]
+  if (!image) die('trace needs an image: --ref <file>')
+  if (/^https?:\/\//.test(image)) die('trace needs a local image: --ref <file>')
+  if (!existsSync(image)) die(`no such image: ${image}`)
+
+  const spaceId = flags.space || process.env.IMG_TRACE_SPACE
+  if (!spaceId) {
+    die('trace needs a Space: --space <user/name> (a dupe of baidu/Unlimited-SVG), or IMG_TRACE_SPACE')
+  }
+
+  const maxTokens = Number(flags.maxTokens ?? 5000)
+  const temperature = Number(flags.temperature ?? 0.2)
+  const ext = '.svg'
+  const cacheKey = sha(`${spaceId}\n${sha(readFileSync(image))}\n${maxTokens}\n${temperature}`)
+  const outFile = resolve(flags.out || join('out', 'trace', `${basename(image).replace(/\.[^.]+$/, '')}-${cacheKey.slice(0, 8)}${ext}`))
+  const cached = join(CACHE_DIR, 'results', `${cacheKey}${ext}`)
+
+  if (!flags.noCache && existsSync(cached)) {
+    mkdirp(dirname(outFile))
+    copyFileSync(cached, outFile)
+    if (flags.json) console.log(JSON.stringify({ ok: true, cached: true, file: outFile }, null, 2))
+    else console.log(`cache hit (identical image + settings) → ${outFile}`)
+    return
+  }
+
+  const token = hubToken()
+  const host = flags.spaceUrl || (await spaceHost(spaceId))
+  process.stderr.write(`tracing with ${spaceId}…\n`)
+  const started = Date.now()
+  const uploaded = await spaceUpload(host, image, token)
+  // The model writes up to 30k tokens; one GPU window may cut it off, and the Space resumes from
+  // a partial SVG (partial_svg) — so a second take picks up where the first stopped.
+  const continuations = Number(flags.continuations ?? 1)
+  let text = ''
+  for (let attempt = 0; attempt <= continuations; attempt += 1) {
+    const piece = await spaceGenerate(host, uploaded, { temperature, maxTokens, partial: text }, token)
+    text = attempt === 0 ? piece : text + piece
+    if (/<svg\b[\s\S]*?<\/svg>/.test(text)) break
+    if (attempt < continuations) process.stderr.write(`  truncated at ${text.length} chars — continuing\n`)
+  }
+  const match = /<svg\b[\s\S]*?<\/svg>/.exec(text)
+  if (!match) {
+    die(
+      `no complete <svg> after ${text.length} chars — the GPU window is probably too short. ` +
+        `Lower --max-tokens (5000 fits a 60 s window) or raise the Space's GPU_WINDOW.`,
+    )
+  }
+  const svg = match[0]
+  mkdirp(dirname(outFile))
+  writeFileSync(outFile, svg)
+  mkdirp(join(CACHE_DIR, 'results'))
+  copyFileSync(outFile, cached)
+
+  const manifest = {
+    model: 'baidu/Unlimited-SVG',
+    engine: 'huggingface-space',
+    space: spaceId,
+    image,
+    maxTokens,
+    temperature,
+    file: outFile,
+    chars: svg.length,
+    elements: (svg.match(/</g) || []).length,
+    ms: Date.now() - started,
+    createdAt: new Date().toISOString(),
+  }
+  writeFileSync(`${outFile}.json`, JSON.stringify(manifest, null, 2))
+  mkdirp(CONFIG_DIR)
+  appendFileSync(SPEND_LOG, `${JSON.stringify({ at: manifest.createdAt, model: 'trace:unlimited-svg', images: 1, estimatedUsd: 0, file: outFile })}\n`)
+
+  if (flags.json) console.log(JSON.stringify({ ok: true, ...manifest }, null, 2))
+  else {
+    console.log(`${outFile} — ${svg.length} chars, ${manifest.elements} elements, ${(manifest.ms / 1000).toFixed(1)}s`)
+    console.log(`manifest: ${outFile}.json`)
+  }
+}
+
 async function cmdModels(args, flags) {
   const registry = loadRegistry()
   const sub = args[0]
@@ -1213,6 +1393,7 @@ const main = async () => {
     if (command === 'upsample' || command === 'upscale') return await cmdUpsample(flags)
     if (command === 'segment') return await cmdSegment(flags)
     if (command === 'svg' || command === 'layers') return await cmdSvg(flags)
+    if (command === 'trace') return await cmdTrace(flags)
     if (command === 'models') return await cmdModels(flags._, flags)
     if (command === 'spend') return cmdSpend(flags)
     if (command === 'auth') return cmdAuth()

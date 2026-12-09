@@ -81,6 +81,19 @@ selection over a guess.
 `<name>-preview.png`, and because fal bills it per produced layer the cost is unknown until it runs —
 `--yes` is required, and `--max-usd` cannot guard it.
 
+## Tracing an image into SVG
+
+`img svg` designs layers from a prompt; `img trace` redraws an existing image as SVG with
+[baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) on a Hugging Face Space (no local GPU):
+
+```bash
+IMG_TRACE_SPACE=you/unlimited-svg img trace --ref photo.png --max-tokens 5000
+```
+
+The Space must be a duplicate of `baidu/Unlimited-SVG` with ZeroGPU; a free HF account has 5 min of
+GPU a day, so keep `--max-tokens` near 5000 and expect a couple of runs. Identical images are cached
+(no GPU time). Result is `.svg` with named `<g>` layers, ready for `createFromSvg`.
+
 ## Cost discipline
 
 - Estimates come from `models.json` pricing: a flat `costPerImageUsd`, or tokens per resolution tier

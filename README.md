@@ -116,6 +116,25 @@ The generation knobs this model actually has (the schema is still the source of 
 `<name>.svg` plus `<name>-preview.png` and, because fal bills it per produced layer, its cost is
 unknown up front — pass `--yes` (and a `--max-usd` is not enforced when nothing can be estimated).
 
+### Tracing an image into SVG (Unlimited-SVG on a Hugging Face Space)
+
+`google/nano-banana-3/svg-layering` *designs* layers from a prompt. For a faithful redraw of an
+existing picture there is a third path: [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG),
+a 0.5B-active model that traces any image into structured, editable SVG. It needs a CUDA GPU, so
+img-forge talks to a **Hugging Face Space** instead of running it locally:
+
+```bash
+export IMG_TRACE_SPACE=you/unlimited-svg      # a duplicate of baidu/Unlimited-SVG
+img trace --ref out/cover.png --max-tokens 5000 -o out/trace/cover.svg
+```
+
+- the Space must exist first — duplicate `baidu/Unlimited-SVG` (ZeroGPU hardware, free accounts can
+  host two), and keep its `GPU_WINDOW` inside your daily quota,
+- results are cached by image hash, so a repeat costs no GPU time,
+- `--temperature` 0–0.3 for CAD/UI, 0.5–0.8 for photos (per the model card),
+- a window that ends mid-SVG is resumed automatically (`--continuations`, default 1),
+- no prompt: the model redraws what it sees, as `<g>` layers with paths.
+
 ### Size presets
 
 `--preset <aspect>@<long-edge>` — e.g. `1:1@1k`, `16:9@2k`, `9:16@1080`. The tool converts it to
