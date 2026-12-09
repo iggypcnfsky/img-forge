@@ -1259,6 +1259,19 @@ async function cmdTrace(flags) {
     return
   }
 
+  if (flags.dryRun) {
+    const report = { ok: true, dryRun: true, engine: 'huggingface-space', space: spaceId, image, maxTokens, temperature, out: outFile }
+    if (flags.json) console.log(JSON.stringify(report, null, 2))
+    else {
+      console.log(`space:   ${spaceId}`)
+      console.log(`image:   ${image}`)
+      console.log(`limits:  max-tokens ${maxTokens} · temperature ${temperature}`)
+      console.log(`output:  ${outFile}`)
+      console.log('dry run — nothing was uploaded and no GPU quota was requested')
+    }
+    return
+  }
+
   const token = hubToken()
   const host = flags.spaceUrl || (await spaceHost(spaceId))
   process.stderr.write(`tracing with ${spaceId}…\n`)
