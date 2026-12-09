@@ -35,8 +35,10 @@ function loadDotEnv(file) {
 }
 loadDotEnv(join(HERE, '.env'))
 
-const CONFIG_DIR = process.env.IMG_FORGE_CONFIG || join(homedir(), '.config', 'img-forge')
-const CACHE_DIR = process.env.IMG_FORGE_CACHE || join(homedir(), '.cache', 'img-forge')
+// Relative paths in .env are about the tool, not the caller: `./.config` must mean the repo's own
+// .config even when `img` runs from another directory (it is on PATH, so that is the normal case).
+const CONFIG_DIR = resolve(HERE, process.env.IMG_FORGE_CONFIG || join(homedir(), '.config', 'img-forge'))
+const CACHE_DIR = resolve(HERE, process.env.IMG_FORGE_CACHE || join(homedir(), '.cache', 'img-forge'))
 const SPEND_LOG = join(CONFIG_DIR, 'spend.jsonl')
 const FAL_QUEUE = 'https://queue.fal.run'
 const OAS_TTL_MS = 24 * 60 * 60 * 1000
