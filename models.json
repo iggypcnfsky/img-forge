@@ -1,5 +1,5 @@
 {
-  "default": "openai/gpt-image-2.6/sunburst/text-to-image",
+  "default": "google/nano-banana-3",
   "models": {
     "openai/gpt-image-2.6/sunburst/text-to-image": {
       "label": "GPT Image 2.6 Sunburst",
@@ -154,7 +154,110 @@
         0.3333,
         3
       ]
+    },
+    "google/nano-banana-3": {
+      "label": "Nano Banana 3",
+      "kind": "gen",
+      "sizeMode": "aspect",
+      "sizeParam": "aspect_ratio",
+      "costPerImageUsd": null,
+      "notes": "Google Gemini 3 image model (default). resolution 1K|2K|4K|8K, thinking_level low|medium|high, aspect_ratio 1:1…21:9, transparent background, up to 4 images. Editable SVG layers: google/nano-banana-3/svg-layering.",
+      "pricing": {
+        "currency": "USD",
+        "imageOutputTokensPerM": 35.294,
+        "imageInputTokensPerM": 1.764,
+        "textInputTokensPerM": 1.764,
+        "imageTokensByResolution": {
+          "1K": 1120,
+          "2K": 1680,
+          "4K": 3780,
+          "8K": 11340
+        },
+        "referenceTokensPerImage": 1120,
+        "assumes": "fal token rates as of 2026-12-09 ($35.294/M image output, $1.764/M input). Roughly $0.0395 per 1K image, $0.059 per 2K, $0.133 per 4K, $0.400 per 8K. Thinking text bills separately."
+      }
+    },
+    "google/nano-banana-3/edit": {
+      "label": "Nano Banana 3 Edit",
+      "kind": "edit",
+      "sizeMode": "aspect",
+      "sizeParam": "aspect_ratio",
+      "costPerImageUsd": null,
+      "notes": "Edit variant of Nano Banana 3 (default for edit). image_urls = references, mask_url, video_url and pdf_url are accepted; same resolution/thinking knobs as generation.",
+      "pricing": {
+        "currency": "USD",
+        "imageOutputTokensPerM": 35.294,
+        "imageInputTokensPerM": 1.764,
+        "textInputTokensPerM": 1.764,
+        "imageTokensByResolution": {
+          "1K": 1120,
+          "2K": 1680,
+          "4K": 3780,
+          "8K": 11340
+        },
+        "referenceTokensPerImage": 1120,
+        "assumes": "fal token rates as of 2026-12-09 ($35.294/M image output, $1.764/M input). Roughly $0.0395 per 1K image, $0.059 per 2K, $0.133 per 4K, $0.400 per 8K. Each reference costs about $0.002."
+      }
+    },
+    "google/nano-banana-3/upsample": {
+      "label": "Nano Banana 3 Upsample",
+      "kind": "upsample",
+      "sizeMode": "none",
+      "sizeParam": "resolution",
+      "costPerImageUsd": null,
+      "notes": "Upscales 1–N images to 2K, 4K or 8K together. No prompt; one output per input image.",
+      "pricing": {
+        "currency": "USD",
+        "imageOutputTokensPerM": 35.294,
+        "imageInputTokensPerM": 1.764,
+        "textInputTokensPerM": 1.764,
+        "imageTokensByResolution": {
+          "1K": 1120,
+          "2K": 1680,
+          "4K": 3780,
+          "8K": 11340
+        },
+        "referenceTokensPerImage": 1120,
+        "assumes": "fal token rates as of 2026-12-09 ($35.294/M image output, $1.764/M input). Roughly $0.0395 per 1K image, $0.059 per 2K, $0.133 per 4K, $0.400 per 8K. Billed per upscaled output image."
+      }
+    },
+    "google/nano-banana-3/segment": {
+      "label": "Nano Banana 3 Segment",
+      "kind": "segment",
+      "sizeMode": "none",
+      "sizeParam": "resolution",
+      "costPerImageUsd": null,
+      "notes": "Extracts objects as transparent PNG cutouts: text prompt and/or objects list, optional marked_image_url to point at areas, placement original|centered. One output image per object.",
+      "pricing": {
+        "currency": "USD",
+        "imageOutputTokensPerM": 35.294,
+        "imageInputTokensPerM": 1.764,
+        "textInputTokensPerM": 1.764,
+        "imageTokensByResolution": {
+          "1K": 1120,
+          "2K": 1680,
+          "4K": 3780,
+          "8K": 11340
+        },
+        "referenceTokensPerImage": 1120,
+        "assumes": "fal token rates as of 2026-12-09 ($35.294/M image output, $1.764/M input). Roughly $0.0395 per 1K image, $0.059 per 2K, $0.133 per 4K, $0.400 per 8K. Billed per cutout image."
+      }
+    },
+    "google/nano-banana-3/svg-layering": {
+      "label": "Nano Banana 3 SVG layering",
+      "kind": "svg",
+      "sizeMode": "none",
+      "sizeParam": "resolution",
+      "costPerImageUsd": null,
+      "notes": "Prompt (and optional references) → one SVG file with editable layers plus a PNG preview. Cost varies with the produced layers, so the estimate is unknown: pass --yes."
     }
   },
-  "editDefault": "openai/gpt-image-2.6/sunburst/edit"
+  "editDefault": "google/nano-banana-3/edit",
+  "defaults": {
+    "gen": "google/nano-banana-3",
+    "edit": "google/nano-banana-3/edit",
+    "upsample": "google/nano-banana-3/upsample",
+    "segment": "google/nano-banana-3/segment",
+    "svg": "google/nano-banana-3/svg-layering"
+  }
 }

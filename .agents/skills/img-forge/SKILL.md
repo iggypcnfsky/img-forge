@@ -34,10 +34,13 @@ and do not silently skip the step.
 
 ## Generating
 
+The default model is **Nano Banana 3** (`google/nano-banana-3`): 1K–8K, `--thinking low|medium|high`,
+`--resolution 1k|2k|4k|8k`, aspect-ratio sizes, up to four images.
+
 ```bash
 ./img gen --prompt "matte black desk lamp on concrete, soft window light" \
-          --preset 16:9@2k --reasoning high --quality xhigh --dry-run
-./img gen --prompt "…" --preset 1:1@1024 --quality medium --yes
+          --preset 16:9@2k --thinking high --dry-run
+./img gen --prompt "…" --preset 1:1@1024 --yes
 ```
 
 `--preset` is `<aspect>@<long-edge>` (`1:1@1k`, `16:9@2k`, `9:16@1080`, `1:1@1024`) or an explicit
@@ -57,10 +60,24 @@ annotations: `--mask`, `--markup`. To edit what the user selected in Figma, expo
 `./bin/figma export <nodeId> out/sel.png PNG 2` — and pass that file; always prefer the user's actual
 selection over a guess.
 
+## The rest of the Nano Banana 3 family
+
+| need | command |
+|---|---|
+| edit one or more images | `./img edit --prompt "…" --ref a.png [--ref b.png] [--mask m.png]` |
+| enlarge | `./img upsample --ref a.png --resolution 4k` |
+| cut objects out (transparent PNG) | `./img segment --ref a.png --objects "car,tree"` or `--prompt "the bottle"` |
+| editable SVG layers | `./img svg --prompt "…" [--ref a.png]` |
+
+`segment` writes one file per object (`…png`, `…-2.png`). `svg` writes `<name>.svg` plus
+`<name>-preview.png`, and because fal bills it per produced layer the cost is unknown until it runs —
+`--yes` is required, and `--max-usd` cannot guard it.
+
 ## Cost discipline
 
-- Estimates come from `models.json` pricing (`$30/1M` output image tokens by default) and scale with
-  pixel area; they are estimates, not invoices.
+- Estimates come from `models.json` pricing: a flat `costPerImageUsd`, or tokens per resolution tier
+  (Nano Banana 3: 1K ≈ $0.0395, 2K ≈ $0.059, 4K ≈ $0.133, 8K ≈ $0.400) / per quality level scaled by
+  pixel area (GPT Image). They are estimates, not invoices.
 - `--yes` is only for accepting an unknown cost. Never raise `--max-usd` on your own initiative, and
   never run `--n 4` unless the user asked for variants.
 - The cache keys on `sha256(model + payload + reference hashes)`: a repeat run costs nothing. Use
@@ -84,7 +101,8 @@ in `figma-bridge/presets.json` and are shared with this tool.
 ## Pitfalls
 
 - `--preset` on an enum-size model only picks an aspect; the resolution in the name is ignored. Use
-  `--size WxH` when exact pixels matter.
+  `--size WxH` when exact pixels matter. On an aspect-ratio model (Nano Banana) pixels are rounded to
+  the nearest ratio the endpoint accepts — a 2698×900 frame becomes `21:9`.
 - Cached results return the old file. That is the point, but mention it to the user.
 - `image_size` caps at 14142 px per side on most fal endpoints; the panel enforces 64–8192.
 - A model without `costPerImageUsd` and without a `pricing` block makes the CLI refuse without

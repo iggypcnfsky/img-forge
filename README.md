@@ -10,6 +10,9 @@ you typo one.
 
 Zero dependencies. Node ≥ 20.
 
+The default is **Nano Banana 3** (`google/nano-banana-3`) — Google's Gemini 3 image model, with edit,
+upsample, segmentation and layered-SVG endpoints all driven from the same CLI.
+
 Pairs with [Figma Bridge](https://github.com/iggypcnfsky/figma-bridge): generate here, place there with
 `./bin/figma image <nodeId> <file>`, or use the plugin's Generate / Edit panel, which runs this CLI
 through the bridge server.
@@ -38,7 +41,11 @@ FAL_KEY=key-id:key-secret
 ./img models inspect openai/gpt-image-2.6/sunburst/text-to-image
 ./img gen --prompt "matte black desk lamp on concrete, soft window light" \
           --preset 16:9@2k --reasoning high --quality xhigh --dry-run
-./img gen --prompt "..." --preset 16:9@2k --reasoning high --quality xhigh
+./img gen --prompt "..." --preset 16:9@2k --thinking high --resolution 2k
+./img edit --prompt "make it dusk" --ref cover.png
+./img upsample --ref logo.png --resolution 4k
+./img segment --ref photo.jpg --objects "car,tree" --out out/cut
+./img svg --prompt "flat icon set, two layers" --out out/icons.svg
 ./img spend --days 7
 ```
 
@@ -55,6 +62,8 @@ it is the cheapest way to see whether a parameter is real.
 | `--format png\|jpeg\|webp\|gif\|svg` | `output_format` | |
 | `--n 3` | `num_images` | |
 | `--seed 42` | `seed` | |
+| `--thinking low\|medium\|high` | `thinking_level` | Gemini models |
+| `--resolution 1k\|2k\|4k\|8k` | `resolution` | maps to the model's own enum (`2K`) |
 | `--set key=value` | that literal field | validated like everything else |
 
 ### Editing an existing image
@@ -70,6 +79,29 @@ it is the cheapest way to see whether a parameter is real.
 are uploaded to the fal CDN first (initiate + PUT, no SDK), URLs pass through untouched. The cache key
 includes a hash of every local reference, so re-running the same edit costs nothing.
 
+### Nano Banana 3: edit, upsample, segment, layered SVG
+
+`models.json` registers the whole family, and each endpoint has its own command because their inputs
+are not interchangeable:
+
+| command | endpoint | input | output |
+|---|---|---|---|
+| `img gen` | `google/nano-banana-3` | prompt, `aspect_ratio`, `resolution` | image(s) up to 8K |
+| `img edit` | `google/nano-banana-3/edit` | prompt + `--ref` (repeatable), optional `--mask` | edited image |
+| `img upsample` | `google/nano-banana-3/upsample` | `--ref` (repeatable), `--resolution 2k\|4k\|8k` | one upscaled image per input |
+| `img segment` | `google/nano-banana-3/segment` | `--ref` + `--prompt` and/or `--objects car,tree`, optional `--markup` | one transparent PNG per object |
+| `img svg` | `google/nano-banana-3/svg-layering` | prompt, optional `--ref` | `.svg` with named layers + a PNG preview |
+
+```bash
+./img upsample --ref hero.png --resolution 4k
+./img segment --ref product.jpg --objects "bottle,label" --out out/cut/bottle.png
+./img svg --prompt "isometric desk, foreground and background as separate layers" --yes
+```
+
+`segment` names its outputs `…-2.png`, `…-3.png` when more than one object comes back. `svg` writes
+`<name>.svg` plus `<name>-preview.png` and, because fal bills it per produced layer, its cost is
+unknown up front — pass `--yes` (and a `--max-usd` is not enforced when nothing can be estimated).
+
 ### Size presets
 
 `--preset <aspect>@<long-edge>` — e.g. `1:1@1k`, `16:9@2k`, `9:16@1080`. The tool converts it to
@@ -79,12 +111,16 @@ whatever the model wants:
 - `sizeMode: "enum"` → `image_size: "landscape_16_9"`
 - `sizeMode: "aspect"` → `aspect_ratio: "16:9"` (Nano Banana)
 
-or pass pixels directly with `--size 1536x864`.
+or pass pixels directly with `--size 1536x864`. On an `aspect` model pixels are not literal: the size
+is rounded to the closest ratio the endpoint accepts (`2698×900` → `21:9`), because Gemini takes a
+ratio, not a width.
 
 ## Money and repetition
 
-- **Cost estimate** comes from `costPerImageUsd` in `models.json`. If it is `null`, `gen` refuses to
-  spend unless you pass `--yes`, and `--max-usd` (default `0.5`) blocks anything above the estimate.
+- **Cost estimate** comes from `costPerImageUsd` (flat) or, when the endpoint bills tokens, from
+  `pricing.imageTokensByResolution` / `pricing.baseImageTokens`. If neither exists, the command refuses
+  to spend unless you pass `--yes`, and `--max-usd` (default `0.5`) blocks anything above the estimate.
+  Nano Banana 3 at 1K is ≈ $0.0395, 2K ≈ $0.059, 4K ≈ $0.133, 8K ≈ $0.400 (fal rates, 2026-12-09).
 - **Cache** keys on `sha256(endpoint + payload)`: an identical second run copies the cached bytes and
   costs nothing. `--no-cache` bypasses it.
 - **Manifest** — every result lands next to a `<file>.json` with the full payload, seed, size and

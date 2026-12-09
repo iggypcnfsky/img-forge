@@ -80,7 +80,7 @@ function parseArgs(argv) {
       }
     }
     if (key === 'set') args.set[value.split('=')[0]] = value.slice(value.indexOf('=') + 1)
-    else if (['ref', 'refUrl', 'mask', 'markup'].includes(key)) (args[key] = args[key] || []).push(value)
+    else if (['ref', 'refUrl', 'mask', 'markup', 'object'].includes(key)) (args[key] = args[key] || []).push(value)
     else args[key] = value
   }
   return args
@@ -93,6 +93,7 @@ function loadRegistry() {
   return {
     default: user.default || base.default,
     editDefault: user.editDefault || base.editDefault,
+    defaults: { ...(base.defaults || {}), ...(user.defaults || {}) },
     models: { ...(base.models || {}), ...(user.models || {}) },
   }
 }
@@ -171,13 +172,60 @@ const ASPECTS = {
   '9:16': [9, 16],
   '3:2': [3, 2],
   '2:3': [2, 3],
+  '4:5': [4, 5],
+  '5:4': [5, 4],
   '21:9': [21, 9],
+}
+
+/**
+ * Aspect-ratio models (Gemini) only take a ratio string, so a pixel size has to become the closest
+ * one they accept. Compared in log space so 2:1 is as far from 1:1 as 1:2 is.
+ */
+function nearestAspect(width, height) {
+  const target = width / height
+  let best = '1:1'
+  let bestDelta = Infinity
+  for (const [key, [a, b]] of Object.entries(ASPECTS)) {
+    const delta = Math.abs(Math.log((a / b) / target))
+    if (delta < bestDelta) {
+      bestDelta = delta
+      best = key
+    }
+  }
+  return best
 }
 
 function parseResolution(text) {
   const m = /^(\d+(?:\.\d+)?)(k)?$/i.exec(String(text))
   if (!m) die(`bad resolution "${text}" — use e.g. 1k, 2k, 1024`)
   return Math.round(m[2] ? parseFloat(m[1]) * 1024 : parseFloat(m[1]))
+}
+
+/** "2k"/"2048" → the model's own resolution enum value ("2K"), or the raw value when it has none. */
+/** Smallest resolution tier whose long edge covers the request; null when the model has no enum. */
+function resolutionTierFor(longEdge, field) {
+  const enumValues = field?.enum
+  if (!enumValues) return null
+  const px = { '1K': 1024, '2K': 2048, '4K': 4096, '8K': 8192 }
+  const tiers = Object.keys(px)
+  const tier = tiers.find((t) => px[t] >= longEdge) || tiers[tiers.length - 1]
+  return enumValues.includes(tier) ? tier : null
+}
+
+function normalizeResolution(value, field) {
+  const text = String(value).trim()
+  const enumValues = field?.enum || null
+  if (enumValues) {
+    const match = enumValues.find((v) => String(v).toLowerCase() === text.toLowerCase())
+    if (match) return match
+    const numeric = /^(\d+(?:\.\d+)?)(k)?$/i.exec(text)
+    if (numeric) {
+      const k = numeric[2] ? numeric[1] : String(Math.round(parseFloat(numeric[1]) / 1024))
+      const derived = enumValues.find((v) => String(v).toLowerCase() === `${k}K`.toLowerCase())
+      if (derived) return derived
+    }
+  }
+  return text
 }
 
 /** "16:9@2k" → { aspect: '16:9', width: 2048, height: 1152 }. */
@@ -250,6 +298,11 @@ function buildPayload(flags, fields) {
   if (flags.format !== undefined) set('output_format', flags.format)
   if (flags.n !== undefined) set('num_images', Number(flags.n))
   if (flags.seed !== undefined) set('seed', Number(flags.seed))
+  if (flags.resolution !== undefined) {
+    if (!fields.resolution) die(`this model has no "resolution" parameter.\n  available: ${Object.keys(fields).sort().join(', ')}`)
+    set('resolution', normalizeResolution(flags.resolution, fields.resolution))
+  }
+  if (flags.thinking !== undefined) set('thinking_level', flags.thinking)
 
   for (const [key, raw] of Object.entries(flags.set)) {
     let value = raw
@@ -305,7 +358,16 @@ function applySize(payload, flags, fields, model) {
     if (mode === 'dims') payload[param] = { width, height }
     else if (mode === 'size') payload[param] = `${width}x${height}`
     else if (mode === 'enum') payload[param] = width >= height ? 'landscape_16_9' : 'portrait_16_9'
-    else payload[param] = `${width}x${height}`
+    else if (mode === 'aspect') {
+      // Gemini and friends only take a ratio, so a pixel size asks for the nearest one they accept —
+      // and the long edge picks the resolution tier, otherwise a banner asked for at 2698 px would
+      // silently come back at 1K.
+      const aspect = nearestAspect(width, height)
+      payload[param] = aspect
+      const tier = resolutionTierFor(Math.max(width, height), fields.resolution)
+      if (tier) payload.resolution = tier
+      return { aspect, width, height, param, mode, note: `${width}×${height} → ${aspect}${tier ? ` at ${tier}` : ''}` }
+    } else payload[param] = `${width}x${height}`
     return { width, height, param, mode }
   }
 
@@ -323,6 +385,9 @@ function applySize(payload, flags, fields, model) {
   }
   if (mode === 'aspect') {
     payload[param] = aspect
+    // "16:9@4k" says both the ratio and the tier; the model has a separate enum for the tier
+    const tier = String(flags.preset).split('@')[1]
+    if (tier && fields.resolution) payload.resolution = normalizeResolution(tier, fields.resolution)
     return { aspect, param, mode }
   }
   payload[param] = `${width}x${height}`
@@ -441,25 +506,39 @@ function firstImage(result) {
  * Token-based estimate. fal bills per million tokens and rounds up to $0.0001, so this is an
  * estimate, not an invoice: base tokens are for a 1024x1024 output and scale with pixel area.
  */
-function estimateCost(entry, payload) {
+function estimateCost(entry, payload, outputCount) {
   const pricing = entry?.pricing
   if (!pricing || !pricing.imageOutputTokensPerM) return null
-  const quality = String(payload.quality || 'auto')
-  const base = pricing.baseImageTokens?.[quality]
-  if (!base) return null
-  const size = payload.image_size
-  let pixels = 1024 * 1024
-  if (size && typeof size === 'object' && size.width && size.height) pixels = size.width * size.height
-  const outputTokens = (base * pixels) / (1024 * 1024)
+
+  // Two ways a model prices an image: a token count per resolution tier (Gemini) or per quality
+  // level scaled by pixel area (OpenAI). Prefer the tier when the model declares one.
+  let base = null
+  const byResolution = pricing.imageTokensByResolution
+  if (byResolution) {
+    const tier = String(payload.resolution || '1K').toUpperCase()
+    base = byResolution[tier] ?? null
+  }
+  if (base == null) {
+    const quality = String(payload.quality || 'auto')
+    base = pricing.baseImageTokens?.[quality] ?? null
+    if (base != null) {
+      const size = payload.image_size
+      let pixels = 1024 * 1024
+      if (size && typeof size === 'object' && size.width && size.height) pixels = size.width * size.height
+      base = (base * pixels) / (1024 * 1024)
+    }
+  }
+  if (base == null) return null
+
   const refs = Array.isArray(payload.image_urls) ? payload.image_urls.length : 0
-  const referenceTokens = refs * (pricing.referenceTokensPerImage || 0)
-  const images = Number(payload.num_images || 1)
-  // Input: the prompt (cheap) plus references for an edit. Output: the generated images.
+  const images = Number(outputCount ?? payload.num_images ?? 1)
+  // Input: the prompt at the text rate, reference images at the image-input rate. Output: images.
   const promptTokens = Math.max(1, Math.ceil(String(payload.prompt || '').length / 4))
-  const inputTokens = promptTokens + referenceTokens
-  const inputCost = (inputTokens * (pricing.textInputTokensPerM || 0)) / 1e6
-  const outputCost = (outputTokens * images * pricing.imageOutputTokensPerM) / 1e6
-  return Math.ceil((inputCost + outputCost) * 10000) / 10000
+  const refTokens = refs * (pricing.referenceTokensPerImage || 0)
+  const inputCost = (promptTokens * (pricing.textInputTokensPerM || 0)) / 1e6
+  const refCost = (refTokens * (pricing.imageInputTokensPerM || pricing.textInputTokensPerM || 0)) / 1e6
+  const outputCost = (base * images * pricing.imageOutputTokensPerM) / 1e6
+  return Math.ceil((inputCost + refCost + outputCost) * 10000) / 10000
 }
 
 /** Reads intrinsic dimensions straight from the PNG/JPEG bytes (fal does not always report them). */
@@ -499,8 +578,12 @@ async function download(url, file) {
 
 const HELP = `img-forge — image generation through fal.ai
 
-  img gen  --prompt "..." [--preset …] [opts]        text → image
-  img edit --prompt "..." --ref <file> [opts]       image(s) + text → image
+  img gen      --prompt "..." [--preset …] [opts]     text → image
+  img edit     --prompt "..." --ref <file> [opts]     image(s) + text → image
+  img upsample --ref <file> [--resolution 4k]         image(s) → 2K/4K/8K
+  img segment  --ref <file> --prompt "…" | --objects car,tree
+                                                      image → transparent PNG cutouts
+  img svg      --prompt "..." [--ref <file>]          prompt ( + refs) → layered SVG
   img models [inspect <id>]
   img spend [--days 7]
   img auth
@@ -512,6 +595,8 @@ options (gen and edit)
   --preset <a@r>        aspect@long-edge, e.g. 16:9@2k, 1:1@1024
   --size <WxH>          explicit pixels
   --reasoning <l|m|h>   shortcut for reasoning_effort (only if the model has it)
+  --thinking <l|m|h>    shortcut for thinking_level (Gemini models)
+  --resolution <tier>   1k | 2k | 4k | 8k, when the model has a resolution enum
   --quality <level>     shortcut for quality
   --background <mode>   transparent | opaque | auto
   --format <fmt>        output format (png, webp, ...)
@@ -520,7 +605,9 @@ options (gen and edit)
   --ref <file>          edit: reference image (repeatable)
   --ref-url <https://…> edit: reference by URL (repeatable)
   --mask <file>         edit: mask image
-  --markup <file>       edit: markup/annotation image
+  --markup <file>       edit: markup/annotation image; segment: area to point at
+  --objects a,b,c       segment: what to cut out (also --object a --object b)
+  --placement <mode>    segment: original | centered
   --set key=value       any other model parameter; validated against the schema
   --out <path>          output file (default out/gen/<slug>.<ext>)
   --dry-run             print the payload and cost estimate, call nothing
@@ -574,7 +661,10 @@ async function cmdGen(flags) {
     else {
       console.log(`model:   ${modelId}${entry ? ` (${entry.label})` : ''}`)
       console.log(`payload: ${JSON.stringify(payload, null, 2).split('\n').join('\n         ')}`)
-      if (sizeInfo) console.log(`size:    ${sizeInfo.width}×${sizeInfo.height} via ${sizeInfo.param}`)
+      if (sizeInfo) {
+        const shown = sizeInfo.width ? `${sizeInfo.width}×${sizeInfo.height}` : sizeInfo.aspect
+        console.log(`size:    ${shown} via ${sizeInfo.param}${sizeInfo.note ? ` (${sizeInfo.note})` : ''}`)
+      }
       console.log(costLine)
       if (overLimit) console.log(`warning: above --max-usd ${maxUsd} — a real run would be refused`)
       console.log(`output:  ${outFile}`)
@@ -757,6 +847,288 @@ async function cmdEdit(flags) {
   }
 }
 
+
+// --------------------------------------------------- specialised endpoints
+
+/** Endpoints that are not plain text→image, so they get their own commands and defaults. */
+const ENDPOINT_DEFAULTS = {
+  upsample: 'google/nano-banana-3/upsample',
+  segment: 'google/nano-banana-3/segment',
+  svg: 'google/nano-banana-3/svg-layering',
+}
+
+async function prepare(kind, flags) {
+  const registry = loadRegistry()
+  const modelId = flags.model || registry.defaults?.[kind] || ENDPOINT_DEFAULTS[kind]
+  if (!modelId) die(`no --model and no "${kind}" default in models.json`)
+  const entry = registry.models[modelId] || null
+  const doc = await getSchema(modelId, { refresh: Boolean(flags.refreshSchema) })
+  const { fields } = inputFields(doc)
+  return { modelId, entry, fields }
+}
+
+function setField(payload, fields, key, value) {
+  const field = fields[key]
+  if (!field) die(`this model has no "${key}" parameter.\n  available: ${Object.keys(fields).sort().join(', ')}`)
+  if (field.enum && !field.enum.includes(value)) die(`"${key}" must be one of: ${field.enum.join(', ')} (got "${value}")`)
+  payload[key] = coerce(value, field, key)
+}
+
+function readPrompt(flags) {
+  if (flags.promptFile) flags.prompt = readFileSync(flags.promptFile, 'utf8')
+  if (flags.prompt === '-') flags.prompt = readFileSync(0, 'utf8')
+  return flags.prompt === undefined ? '' : String(flags.prompt).trim()
+}
+
+function imageList(result) {
+  const images = result?.images || result?.data?.images || []
+  return Array.isArray(images) ? images : []
+}
+
+/** out/a.png + index 2 → out/a-2.png, so several outputs never overwrite each other. */
+function numberedPath(base, index) {
+  if (index === 0) return base
+  const ext = extname(base)
+  return join(dirname(base), `${basename(base, ext)}-${index + 1}${ext}`)
+}
+
+async function saveImages(images, outFile) {
+  const saved = []
+  for (const [index, image] of images.entries()) {
+    if (!image?.url) continue
+    const file = numberedPath(outFile, index)
+    const bytes = await download(image.url, file)
+    saved.push({ file, bytes, width: image.width ?? null, height: image.height ?? null })
+  }
+  return saved
+}
+
+async function saveSvg(result, outFile) {
+  const url = result?.svg?.url
+  if (!url) die(`result has no svg: ${JSON.stringify(result).slice(0, 300)}`)
+  const res = await fetch(url)
+  if (!res.ok) die(`download failed (HTTP ${res.status})`)
+  const text = await res.text()
+  mkdirp(dirname(outFile))
+  writeFileSync(outFile, text)
+  return text.length
+}
+
+/**
+ * One job for the endpoints that are not text→image: cost gate, cache, upload, submit, wait,
+ * download every output. Mirrors what gen/edit do, but shared, because these return either several
+ * images (segment, upsample) or a file that is not an image (SVG layers).
+ */
+async function runEndpoint({ kind, modelId, entry, fields, payload, flags, refs, outputCount, slug, extFallback, markup }) {
+  const unit = entry?.costPerImageUsd
+  const estimate =
+    typeof unit === 'number' ? Number((unit * (outputCount || 1)).toFixed(3)) : estimateCost(entry, payload, outputCount)
+  const maxUsd = Number(flags.maxUsd ?? DEFAULT_MAX_USD)
+  const ext = String(kind === 'svg' ? 'svg' : payload.output_format || extFallback || 'png').toLowerCase()
+  const localHashes = refs.map((r) => (/^https?:\/\//.test(r) ? r : sha(readFileSync(r)))).join(',')
+  const cacheKey = sha(`${modelId}\n${JSON.stringify(payload)}\n${localHashes}`)
+  const outFile = resolve(flags.out || join('out', kind, `${slug}-${cacheKey.slice(0, 8)}.${ext}`))
+
+  const placeholder = (file) => (/^https?:/.test(file) ? file : `<upload ${basename(file)}>`)
+  const preview = { ...payload }
+  if (fields.image_urls && refs.length) preview.image_urls = refs.map(placeholder)
+  if (fields.image_url) preview.image_url = refs.length ? placeholder(refs[0]) : '<upload>'
+  if (markup) preview.marked_image_url = placeholder(markup)
+
+  const costLine = estimate === null ? 'cost: unknown (pass --yes)' : `cost estimate: $${estimate}`
+
+  if (flags.dryRun) {
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, dryRun: true, model: modelId, payload: preview, cost: estimate, out: outFile }, null, 2))
+    } else {
+      console.log(`model:   ${modelId}${entry ? ` (${entry.label})` : ''}`)
+      console.log(`payload: ${JSON.stringify(preview, null, 2).split('\n').join('\n         ')}`)
+      console.log(costLine)
+      console.log(`output:  ${outFile}`)
+      console.log('dry run — nothing was uploaded or generated')
+    }
+    return
+  }
+
+  if (estimate !== null && estimate > maxUsd) die(`estimated $${estimate} exceeds --max-usd ${maxUsd}.`)
+  if (estimate === null && !flags.yes) {
+    die(`cost unknown for ${modelId}. Add "costPerImageUsd" to models.json, or pass --yes to accept any charge.`)
+  }
+
+  const key = apiKey()
+  const cacheFile = join(CACHE_DIR, 'results', `${cacheKey}.${ext}`)
+  if (!flags.noCache && existsSync(cacheFile)) {
+    mkdirp(dirname(outFile))
+    copyFileSync(cacheFile, outFile)
+    writeFileSync(`${outFile}.json`, JSON.stringify({ model: modelId, payload, cached: true, file: outFile }, null, 2))
+    if (flags.json) console.log(JSON.stringify({ ok: true, cached: true, file: outFile }, null, 2))
+    else console.log(`cache hit (identical payload + references) → ${outFile}`)
+    return
+  }
+
+  if (refs.length) {
+    const urls = await uploadRefs(refs, key)
+    if (fields.image_urls) payload.image_urls = urls
+    else if (fields.image_url) payload.image_url = urls[0]
+    else die(`${modelId} accepts neither image_urls nor image_url`)
+  }
+  if (markup) {
+    if (!fields.marked_image_url) die(`${modelId} has no "marked_image_url" parameter`)
+    payload.marked_image_url = (await uploadRefs([markup], key))[0]
+  }
+
+  process.stderr.write(`${kind} with ${modelId}…\n`)
+  const job = await submit(modelId, payload, key)
+  await waitFor(job, key, Number(flags.timeout || 300))
+  const result = await fetchResult(job, key)
+
+  let files = []
+  if (kind === 'svg') {
+    files.push({ file: outFile, bytes: await saveSvg(result, outFile) })
+    const previewUrl = result?.preview_image?.url
+    if (previewUrl) {
+      const previewFile = outFile.replace(/\.svg$/i, '-preview.png')
+      files.push({ file: previewFile, bytes: await download(previewUrl, previewFile) })
+    }
+  } else {
+    const images = imageList(result)
+    if (images.length === 0) die(`result has no images: ${JSON.stringify(result).slice(0, 300)}`)
+    files = await saveImages(images, outFile)
+  }
+
+  mkdirp(join(CACHE_DIR, 'results'))
+  copyFileSync(files[0].file, cacheFile)
+
+  const manifest = {
+    model: modelId,
+    kind,
+    label: entry?.label || null,
+    payload: { ...payload, ...(fields.image_urls ? { image_urls: '[uploaded]' } : {}) },
+    references: refs,
+    costEstimateUsd: estimate,
+    file: files[0].file,
+    files: files.map((f) => f.file),
+    requestId: job.request_id,
+    createdAt: new Date().toISOString(),
+  }
+  writeFileSync(`${outFile}.json`, JSON.stringify(manifest, null, 2))
+  mkdirp(CONFIG_DIR)
+  appendFileSync(
+    SPEND_LOG,
+    `${JSON.stringify({ at: manifest.createdAt, model: modelId, kind, images: outputCount || 1, estimatedUsd: estimate, file: outFile })}\n`,
+  )
+
+  if (flags.json) console.log(JSON.stringify({ ok: true, ...manifest }, null, 2))
+  else {
+    for (const f of files) console.log(`${f.file}${f.bytes ? ` — ${(f.bytes / 1024).toFixed(0)} KB` : ''}`)
+    console.log(`manifest: ${outFile}.json`)
+  }
+}
+
+async function cmdUpsample(flags) {
+  const { modelId, entry, fields } = await prepare('upsample', flags)
+  const refs = [...(flags.ref || []), ...(flags.refUrl || [])]
+  if (refs.length === 0) die('upsample needs at least one image: --ref <file> (repeatable) or --ref-url <https://…>')
+
+  const payload = {}
+  if (flags.resolution !== undefined) {
+    if (!fields.resolution) die(`${modelId} has no "resolution" parameter`)
+    setField(payload, fields, 'resolution', normalizeResolution(flags.resolution, fields.resolution))
+  }
+  if (flags.format !== undefined) setField(payload, fields, 'output_format', flags.format)
+  for (const [key, value] of Object.entries(flags.set)) {
+    setField(payload, fields, key, key === 'resolution' ? normalizeResolution(value, fields.resolution) : value)
+  }
+
+  return runEndpoint({
+    kind: 'upsample',
+    modelId,
+    entry,
+    fields,
+    payload,
+    flags,
+    refs,
+    outputCount: refs.length,
+    slug: 'upsample',
+    extFallback: 'png',
+  })
+}
+
+async function cmdSegment(flags) {
+  const { modelId, entry, fields } = await prepare('segment', flags)
+  const refs = [...(flags.ref || []), ...(flags.refUrl || [])]
+  if (refs.length === 0) die('segment needs an image: --ref <file> or --ref-url <https://…>')
+
+  const payload = {}
+  const prompt = readPrompt(flags)
+  if (prompt) payload.prompt = prompt
+  const objects = [
+    ...(flags.objects ? String(flags.objects).split(',').map((s) => s.trim()) : []),
+    ...(flags.object ? (Array.isArray(flags.object) ? flags.object : [flags.object]) : []),
+  ].filter(Boolean)
+  if (objects.length) setField(payload, fields, 'objects', objects)
+  if (flags.placement !== undefined) setField(payload, fields, 'placement', flags.placement)
+  if (flags.resolution !== undefined) setField(payload, fields, 'resolution', normalizeResolution(flags.resolution, fields.resolution))
+  for (const [key, value] of Object.entries(flags.set)) setField(payload, fields, key, value)
+
+  const markup = (flags.markup || [])[flags.markup ? flags.markup.length - 1 : 0] || null
+  if (!payload.prompt && !payload.objects && !markup) {
+    die('segment needs something to point at: --prompt "…", --objects car,tree or --markup <file>')
+  }
+
+  return runEndpoint({
+    kind: 'segment',
+    modelId,
+    entry,
+    fields,
+    payload,
+    flags,
+    refs,
+    markup,
+    outputCount: Array.isArray(payload.objects) ? Math.max(1, payload.objects.length) : 1,
+    slug: 'segment',
+    extFallback: 'png',
+  })
+}
+
+async function cmdSvg(flags) {
+  const { modelId, entry, fields } = await prepare('svg', flags)
+  const refs = [...(flags.ref || []), ...(flags.refUrl || [])]
+  const prompt = readPrompt(flags)
+  if (!prompt) die('svg needs a --prompt describing the artwork (or --prompt-file, or pipe it with -)')
+
+  const payload = { prompt }
+  if (flags.resolution !== undefined) setField(payload, fields, 'resolution', normalizeResolution(flags.resolution, fields.resolution))
+  for (const [key, value] of Object.entries(flags.set)) setField(payload, fields, key, value)
+
+  return runEndpoint({
+    kind: 'svg',
+    modelId,
+    entry,
+    fields,
+    payload,
+    flags,
+    refs,
+    outputCount: 1,
+    slug: 'layers',
+    extFallback: 'svg',
+  })
+}
+
+/** A short price label for `img models`: flat per image, or the 1K token price when only tokens are known. */
+function priceHint(entry) {
+  if (typeof entry?.costPerImageUsd === 'number') return `$${entry.costPerImageUsd}/image`
+  const pricing = entry?.pricing
+  const tokens = pricing?.imageTokensByResolution?.['1K']
+  if (tokens && pricing.imageOutputTokensPerM) {
+    return `~$${((tokens * pricing.imageOutputTokensPerM) / 1e6).toFixed(4)}/1K image`
+  }
+  if (pricing?.baseImageTokens?.auto && pricing.imageOutputTokensPerM) {
+    return `~$${((pricing.baseImageTokens.auto * pricing.imageOutputTokensPerM) / 1e6).toFixed(4)}/1K image`
+  }
+  return 'cost unknown'
+}
+
 async function cmdModels(args, flags) {
   const registry = loadRegistry()
   const sub = args[0]
@@ -784,9 +1156,9 @@ async function cmdModels(args, flags) {
   }
   console.log(`default: ${registry.default || '(none)'}\n`)
   for (const [id, entry] of Object.entries(registry.models)) {
-    const cost = typeof entry.costPerImageUsd === 'number' ? `$${entry.costPerImageUsd}/image` : 'cost unknown'
+    const cost = priceHint(entry)
     console.log(`  ${id}`)
-    console.log(`    ${entry.label || ''} · ${cost}${entry.sizeMode ? ` · sizeMode: ${entry.sizeMode}` : ''}`)
+    console.log(`    ${entry.label || ''} · ${cost}${entry.kind ? ` · ${entry.kind}` : ''}${entry.sizeMode ? ` · sizeMode: ${entry.sizeMode}` : ''}`)
   }
   console.log('\nadd models in models.json or ~/.config/img-forge/models.json')
 }
@@ -836,6 +1208,9 @@ const main = async () => {
     if (!command || command === 'help' || flags.help) return console.log(HELP)
     if (command === 'gen') return await cmdGen(flags)
     if (command === 'edit') return await cmdEdit(flags)
+    if (command === 'upsample' || command === 'upscale') return await cmdUpsample(flags)
+    if (command === 'segment') return await cmdSegment(flags)
+    if (command === 'svg' || command === 'layers') return await cmdSvg(flags)
     if (command === 'models') return await cmdModels(flags._, flags)
     if (command === 'spend') return cmdSpend(flags)
     if (command === 'auth') return cmdAuth()
